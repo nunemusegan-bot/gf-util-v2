@@ -1,18 +1,25 @@
 // ==UserScript==
 // @name         GF.util V2
 // @namespace    GF.util V2
-// @version      0.4.0
-// @description  LOL
+// @version      0.5.0
+// @description  Меню gf.util для gofrag.ru
 // @match        https://gofrag.ru/*
-// @match        https://byrutgame.org/*
+// @match        https://byrutgame.org/*ф
+// @match        https://www.byrutgame.org/*
 // @match        https://itorrents-igruha.org/*
+// @match        https://www.itorrents-igruha.org/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_addStyle
 // @grant        GM_xmlhttpRequest
+// @grant        unsafeWindow
+// @connect      raw.githubusercontent.com
+// @connect      cdn.jsdelivr.net
 // @connect      img.byrutgame.org
 // @connect      byrutgame.org
+// @connect      www.byrutgame.org
 // @connect      itorrents-igruha.org
+// @connect      www.itorrents-igruha.org
 // @connect      store.steampowered.com
 // @connect      gofrag.ru
 // @connect      steamcommunity.com
@@ -20,16 +27,13 @@
 // @connect      steamuserimages-a.akamaihd.net
 // @connect      community.cloudflare.steamstatic.com
 // @connect      community.akamai.steamstatic.com
-// @updateURL    https://raw.githubusercontent.com/nunemusegan-bot/gf-util-v2/main/script.js
-// @downloadURL  https://raw.githubusercontent.com/nunemusegan-bot/gf-util-v2/main/script.js
 // @run-at       document-end
 // ==/UserScript==
-
 (function () {
     'use strict';
 
     const SOURCE_HOSTS = ['byrutgame.org', 'itorrents-igruha.org'];
-    const host = location.hostname;
+    const host = location.hostname.replace(/^www\./, '');
     const onSubmitPage = host === 'gofrag.ru' && location.pathname.indexOf('/component/com_gofrag_game_submit') === 0;
     if (!onSubmitPage && !SOURCE_HOSTS.includes(host)) return;
 
@@ -85,9 +89,15 @@
         return urls;
     }
 
-    function htmlToText(html) {
-        const container = document.createElement('div');
+    function createOffscreenContainer(html) {
+        const doc = document.implementation.createHTMLDocument('');
+        const container = doc.createElement('div');
         container.innerHTML = html;
+        return container;
+    }
+
+    function htmlToText(html) {
+        const container = createOffscreenContainer(html);
 
         const embeddedUrls = collectEmbeddedUrls(container);
 
@@ -99,7 +109,7 @@
             const label = link.textContent.replace(/\s+/g, ' ').trim();
             if (!url) return;
             const replacement = label && label !== url ? `${label}: ${url}` : url;
-            link.replaceWith(document.createTextNode(replacement));
+            link.replaceWith(container.ownerDocument.createTextNode(replacement));
         });
 
         container.querySelectorAll('br').forEach(br => br.replaceWith('\n'));
@@ -176,6 +186,7 @@
             GM_xmlhttpRequest({
                 method: 'GET',
                 url,
+                timeout: 8000,
                 onload: function (response) {
                     try {
                         const data = JSON.parse(response.responseText);
@@ -189,7 +200,9 @@
                         reject(e);
                     }
                 },
-                onerror: reject
+                onerror: reject,
+                ontimeout: function () { reject(new Error('таймаут поиска в Steam')); },
+                onabort: function () { reject(new Error('запрос к Steam отменён')); }
             });
         });
     }
@@ -355,6 +368,7 @@
                 GM_xmlhttpRequest({
                     method: 'GET',
                     url: searchUrl,
+                    timeout: 8000,
                     headers: {
                         'Accept': 'application/json',
                         'X-Requested-With': 'XMLHttpRequest'
@@ -421,6 +435,13 @@
                     onerror: function (error) {
                         console.error('[GoFrag Auto] Ошибка запроса:', error);
                         resolve('');
+                    },
+                    ontimeout: function () {
+                        console.warn('[GoFrag Auto] Таймаут проверки дубликатов');
+                        resolve('');
+                    },
+                    onabort: function () {
+                        resolve('');
                     }
                 });
             } catch (e) {
@@ -431,60 +452,133 @@
     }
 
     function showDialog(onSubmit, methodOptions, steamOptions, defaultGenre) {
-        const { needsChoice = false, torrentAvailable = false, storageAvailable = false } = methodOptions || {};
+        const { needsChoice = false, torrentAvailable = false, storageAvailable = false, noDownloadFound = false } = methodOptions || {};
         const { candidates: steamCandidates = [], defaultUrl: defaultSteamUrl = '', defaultIndex = -1 } = steamOptions || {};
 
+        const host = document.createElement('div');
+        const shadow = host.attachShadow ? host.attachShadow({ mode: 'open' }) : host;
+
+        const style = document.createElement('style');
+        style.textContent = `
+            :host { all: initial; }
+            .gfa-overlay, .gfa-overlay * { box-sizing: border-box; }
+            .gfa-overlay {
+                position: fixed; inset: 0; z-index: 2147483647;
+                display: flex; align-items: center; justify-content: center;
+                padding: 16px; background: rgba(0, 0, 0, 0.72);
+                font-family: 'Segoe UI', Tahoma, sans-serif;
+            }
+            .gfa-dialog {
+                width: 100%; max-width: 520px; max-height: 88vh; overflow-y: auto;
+                padding: 20px 22px; border-radius: 8px;
+                background: #0f0f0f; color: #e6e6e6;
+                border: 1px solid rgba(110, 110, 110, 0.35);
+                box-shadow: 0 12px 40px rgba(0, 0, 0, 0.65);
+                font-family: 'Segoe UI', Tahoma, sans-serif;
+                font-size: 14px; line-height: 1.45; text-align: left;
+                color-scheme: dark;
+            }
+            .gfa-title {
+                margin: 0 0 16px; font-size: 17px; line-height: 1.3;
+                font-weight: 600; color: #fff;
+                letter-spacing: normal; text-transform: none;
+            }
+            .gfa-field { display: block; margin: 0 0 14px; }
+            .gfa-label { display: block; margin: 0 0 5px; font-weight: 600; color: #cfcfcf; }
+            .gfa-hint { margin: 5px 0 0; font-size: 12px; line-height: 1.4; color: #999; }
+            .gfa-warning {
+                margin: 0 0 16px; padding: 9px 11px; border-radius: 3px;
+                border-left: 3px solid #e0a030; background: rgba(224, 160, 48, 0.12);
+                color: #f0cf8a; font-size: 13px; line-height: 1.45;
+            }
+            .gfa-input, .gfa-select {
+                display: block; width: 100%; min-height: 34px; margin: 0;
+                padding: 7px 9px; border-radius: 4px;
+                border: 1px solid #3a3a3a; background: #292929; color: #e6e6e6;
+                font: inherit; line-height: 1.35; outline: none;
+            }
+            .gfa-input:hover, .gfa-select:hover { background: #323232; }
+            .gfa-input:focus, .gfa-select:focus { border-color: #4296fa; background: #323232; }
+            .gfa-select option { background: #292929; color: #e6e6e6; }
+            .gfa-methods { display: flex; flex-wrap: wrap; gap: 8px 18px; }
+            .gfa-radio { display: flex; align-items: center; gap: 6px; font-weight: normal; cursor: pointer; }
+            .gfa-radio input { width: 16px; height: 16px; margin: 0; flex-shrink: 0; accent-color: #4296fa; }
+            .gfa-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; margin-top: 6px; }
+            .gfa-btn { padding: 8px 18px; border: none; border-radius: 4px; font: inherit; cursor: pointer; }
+            .gfa-btn-secondary { background: #3a3a3a; color: #e6e6e6; }
+            .gfa-btn-secondary:hover { background: #4a4a4a; }
+            .gfa-btn-primary { background: #4296fa; color: #fff; font-weight: 600; }
+            .gfa-btn-primary:hover { background: #5aa6ff; }
+            @media (max-width: 480px) {
+                .gfa-overlay { padding: 10px; }
+                .gfa-dialog { padding: 16px; max-height: 92vh; }
+            }
+        `;
+
         const overlay = document.createElement('div');
-        overlay.style.cssText = `position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:10000;display:flex;justify-content:center;align-items:center;`;
+        overlay.className = 'gfa-overlay';
 
         const dialog = document.createElement('div');
-        dialog.style.cssText = `background:#fff;padding:30px;border-radius:12px;max-width:500px;width:90%;box-shadow:0 4px 20px rgba(0,0,0,.3);font-family:Arial,sans-serif;`;
+        dialog.className = 'gfa-dialog';
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-modal', 'true');
 
         const methodBlockHtml = needsChoice ? `
-            <div style="margin-bottom:20px;">
-                <strong>Способ раздачи:</strong>
-                <div style="display:flex;gap:16px;margin-top:6px;">
-                    <label style="display:flex;align-items:center;gap:6px;font-weight:normal;">
-                        <input type="radio" name="dl-method" value="torrent" checked> Торрент
-                    </label>
-                    <label style="display:flex;align-items:center;gap:6px;font-weight:normal;">
-                        <input type="radio" name="dl-method" value="archive"> Файловое хранилище (архив)
-                    </label>
+            <div class="gfa-field">
+                <span class="gfa-label">Способ раздачи:</span>
+                <div class="gfa-methods">
+                    <label class="gfa-radio"><input type="radio" name="dl-method" value="torrent" checked> Торрент</label>
+                    <label class="gfa-radio"><input type="radio" name="dl-method" value="archive"> Файловое хранилище (архив)</label>
                 </div>
             </div>
         ` : '';
 
+        const warningHtml = noDownloadFound ? `
+            <div class="gfa-warning">Не нашёл ни торрент, ни подходящее файловое хранилище. Файлы и раздачу придётся заполнить на GoFrag вручную.</div>
+        ` : '';
+
         const steamCandidatesHtml = steamCandidates.length ? `
-            <label style="display:block;margin-bottom:10px;">
-                <strong>Найдено в Steam:</strong>
-                <select id="steam-candidates" style="width:100%;padding:8px;margin-top:5px;border:1px solid #ccc;border-radius:4px;">
-                    <option value="">— указать ссылку вручную —</option>
+            <label class="gfa-field">
+                <span class="gfa-label">Найдено в Steam:</span>
+                <select id="steam-candidates" class="gfa-select">
+                    <option value="">- указать ссылку вручную -</option>
                     ${steamCandidates.map((c, i) => `<option value="${i}" ${i === defaultIndex ? 'selected' : ''}>${escapeHtml(c.name)} (appid ${c.appid})</option>`).join('')}
                 </select>
             </label>
-        ` : '';
+        ` : `
+            <div class="gfa-field">
+                <span class="gfa-label">Найдено в Steam:</span>
+                <div class="gfa-hint">Ничего не нашлось, вставь ссылку вручную.</div>
+            </div>
+        `;
 
         dialog.innerHTML = `
-            <h2 style="margin-top:0;">🐾 Добавить на GoFrag</h2>
+            <h2 class="gfa-title">Добавить на GoFrag</h2>
+            ${warningHtml}
             ${steamCandidatesHtml}
-            <label style="display:block;margin-bottom:10px;">
-                <strong>Ссылка на Steam:</strong>
-                <input type="text" id="steam-url" value="${defaultSteamUrl ? escapeHtml(defaultSteamUrl) : ''}" placeholder="https://store.steampowered.com/app/..." style="width:100%;padding:8px;margin-top:5px;border:1px solid #ccc;border-radius:4px;">
+            <label class="gfa-field">
+                <span class="gfa-label">Ссылка на Steam:</span>
+                <input type="text" id="steam-url" class="gfa-input" value="${defaultSteamUrl ? escapeHtml(defaultSteamUrl) : ''}" placeholder="https://store.steampowered.com/app/...">
             </label>
-            <label style="display:block;margin-bottom:20px;">
-                <strong>Категория:</strong>
-                <select id="genre-select" style="width:100%;padding:8px;margin-top:5px;border:1px solid #ccc;border-radius:4px;">
+            <label class="gfa-field">
+                <span class="gfa-label">Категория:</span>
+                <select id="genre-select" class="gfa-select">
                     ${GENRES.map(g => `<option value="${g}" ${g === defaultGenre ? 'selected' : ''}>${g}</option>`).join('')}
                 </select>
             </label>
             ${methodBlockHtml}
-            <div style="display:flex;gap:10px;justify-content:flex-end;">
-                <button id="dialog-cancel" style="padding:8px 16px;background:#ccc;border:none;border-radius:4px;cursor:pointer;">Отмена</button>
-                <button id="dialog-submit" style="padding:8px 16px;background:#4CAF50;color:#fff;border:none;border-radius:4px;cursor:pointer;">Добавить</button>
+            <div class="gfa-actions">
+                <button id="dialog-cancel" class="gfa-btn gfa-btn-secondary">Отмена</button>
+                <button id="dialog-submit" class="gfa-btn gfa-btn-primary">Добавить</button>
             </div>
         `;
+
+        shadow.appendChild(style);
         overlay.appendChild(dialog);
-        document.body.appendChild(overlay);
+        shadow.appendChild(overlay);
+        document.body.appendChild(host);
+
+        const close = () => { host.remove(); };
 
         const candidateSelect = dialog.querySelector('#steam-candidates');
         if (candidateSelect) {
@@ -497,8 +591,8 @@
             });
         }
 
-        dialog.querySelector('#dialog-cancel').addEventListener('click', () => overlay.remove());
-        overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
+        dialog.querySelector('#dialog-cancel').addEventListener('click', close);
+        overlay.addEventListener('click', e => { if (e.target === overlay) close(); });
 
         dialog.querySelector('#dialog-submit').addEventListener('click', () => {
             const steamUrl = dialog.querySelector('#steam-url').value.trim();
@@ -511,16 +605,35 @@
                 downloadMethod = checked ? checked.value : downloadMethod;
             }
 
-            overlay.remove();
+            close();
             const popup = window.open('', '_blank');
+            if (popup && !popup.closed) {
+                try {
+                    popup.document.title = 'Сбор данных...';
+                    const note = popup.document.createElement('p');
+                    note.style.cssText = 'font-family:sans-serif;padding:40px;color:#333;font-size:16px';
+                    note.textContent = 'Собираю данные для раздачи, подождите...';
+                    popup.document.body.appendChild(note);
+                } catch (e) {}
+            }
             onSubmit({ steamUrl, genre, downloadMethod }, popup);
         });
     }
 
     const byrutgameAdapter = (function () {
-        const article = document.querySelector('article.main_content[data-news-id]');
-        const newsId = article ? article.getAttribute('data-news-id') : null;
-        const mainRelease = article ? article.querySelector('.main-release-block') : null;
+        function getArticle() {
+            return document.querySelector('article.main_content[data-news-id]');
+        }
+
+        function getNewsId() {
+            const article = getArticle();
+            return article ? article.getAttribute('data-news-id') : null;
+        }
+
+        function getMainRelease() {
+            const article = getArticle();
+            return article ? article.querySelector('.main-release-block') : null;
+        }
 
         const ALLOWED_ARCHIVE_HOSTS = [
             'mediafire.com'
@@ -533,6 +646,7 @@
         }
 
         function getVersion() {
+            const mainRelease = getMainRelease();
             if (!mainRelease) return '';
             const infoBlock = mainRelease.querySelector('.info-basic') || mainRelease;
             const text = (infoBlock.innerText || infoBlock.textContent || '').trim();
@@ -608,10 +722,11 @@
 
         async function getStorageInfo() {
             const block = findStorageBlock();
-            if (!block) return { links: [], sizeText: '', sizeBytes: 0, overLimit: false };
+            if (!block) return { links: [], sizeText: '', sizeBytes: 0, sizeUnknown: true, overLimit: false };
 
             const sizeText = block.querySelector('.dist_size')?.textContent?.trim() || '';
             const sizeBytes = parseSizeToBytes(sizeText);
+            const sizeUnknown = sizeBytes <= 0;
             const overLimit = sizeBytes > 0 && sizeBytes > MAX_ARCHIVE_BYTES;
 
             let links = [];
@@ -626,15 +741,14 @@
                 const dataAjax = block.getAttribute('data-ajax');
                 try {
                     const html = await fetchAjaxBlock(dataAjax);
-                    const container = document.createElement('div');
-                    container.innerHTML = html;
+                    const container = createOffscreenContainer(html);
                     links = extractAllowedLinks(container);
                 } catch (e) {
                     console.error('[GoFrag Auto][byrutgame] Ошибка получения ссылок хранилища (AJAX):', e);
                 }
             }
 
-            return { links, sizeText, sizeBytes, overLimit };
+            return { links, sizeText, sizeBytes, sizeUnknown, overLimit };
         }
 
         function getScreenshots() {
@@ -651,23 +765,35 @@
 
         async function fetchAjaxBlock(block) {
             if (!block) throw new Error('У раздачи не найден AJAX-блок');
+            const newsId = getNewsId();
             if (!newsId) throw new Error('Не найден news id (data-news-id)');
 
             const formData = new FormData();
             formData.append('block', block);
             formData.append('id', newsId);
 
-            const response = await fetch('/engine/ajax/controller.php?mod=ajaxsp', {
-                method: 'POST',
-                body: formData,
-                credentials: 'same-origin'
-            });
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = setTimeout(function () {
+                if (controller) controller.abort();
+            }, 10000);
 
-            if (!response.ok) throw new Error(`AJAX ${block}: HTTP ${response.status}`);
-            return response.text();
+            try {
+                const response = await fetch('/engine/ajax/controller.php?mod=ajaxsp', {
+                    method: 'POST',
+                    body: formData,
+                    credentials: 'same-origin',
+                    signal: controller ? controller.signal : undefined
+                });
+
+                if (!response.ok) throw new Error(`AJAX ${block}: HTTP ${response.status}`);
+                return await response.text();
+            } finally {
+                clearTimeout(timer);
+            }
         }
 
         async function collectDescription() {
+            const mainRelease = getMainRelease();
             if (!mainRelease) return '';
             const allSpoilers = Array.from(
                 mainRelease.querySelectorAll('details.spoiler[data-ajax^="mainfeatures"]')
@@ -757,7 +883,7 @@
         }
 
         async function getStorageInfo() {
-            return { links: [], sizeText: '', sizeBytes: 0, overLimit: false };
+            return { links: [], sizeText: '', sizeBytes: 0, sizeUnknown: true, overLimit: false };
         }
 
         return { getTitle, getVersion, getTorrentUrl, getScreenshots, getStorageInfo, collectDescription, getGenreHint };
@@ -837,7 +963,7 @@
                 const genreHint = adapter.getGenreHint ? adapter.getGenreHint() : null;
 
                 let description = '';
-                let storage = { links: [], sizeText: '', sizeBytes: 0, overLimit: false };
+                let storage = { links: [], sizeText: '', sizeBytes: 0, sizeUnknown: true, overLimit: false };
                 try {
                     description = await adapter.collectDescription();
                 } catch (e) {
@@ -862,17 +988,17 @@
                 this.textContent = '🐾 Добавить на GoFrag';
 
                 const torrentAvailable = !!torrentUrl;
-                const storageAvailable = storage.links.length > 0 && !storage.overLimit;
+                const storageAvailable = storage.links.length > 0 && !storage.overLimit && !storage.sizeUnknown;
 
-                if (!torrentAvailable && !storageAvailable) {
-                    alert('Не нашёл ни торрент, ни подходящее файловое хранилище для этой игры — раздачу придётся заполнить вручную на gofrag.');
-                }
-
+                const noDownloadFound = !torrentAvailable && !storageAvailable;
                 const needsChoice = torrentAvailable && storageAvailable;
 
                 showDialog(async ({ steamUrl, genre, downloadMethod }, popup) => {
                     let finalScreenshots = screenshots;
                     const parserWarnings = [];
+                    if (storage.links.length && storage.sizeUnknown) {
+                        parserWarnings.push('Размер архива не распознан. Проверь, что он не превышает лимит.');
+                    }
                     const appId = extractAppIdFromSteamUrl(steamUrl);
                     if (appId) {
                         try {
@@ -920,7 +1046,7 @@
                     }
                     btn.textContent = '✅ Отправлено!';
                     setTimeout(() => { btn.textContent = '🐾 Добавить на GoFrag'; }, 3000);
-                }, { needsChoice, torrentAvailable, storageAvailable }, { candidates: steamCandidates, defaultUrl: defaultSteamUrl, defaultIndex }, genreHint);
+                }, { needsChoice, torrentAvailable, storageAvailable, noDownloadFound }, { candidates: steamCandidates, defaultUrl: defaultSteamUrl, defaultIndex }, genreHint);
             });
 
             document.body.appendChild(btn);
@@ -1068,21 +1194,50 @@
         });
     }
 
+    async function waitForFields(selectors, timeoutMs = 8000) {
+        const start = Date.now();
+
+        while (true) {
+            const missing = selectors.filter(function (selector) {
+                return !document.querySelector(selector);
+            });
+
+            if (!missing.length || Date.now() - start >= timeoutMs) return missing;
+            await delay(200);
+        }
+    }
+
     async function fillForm() {
+        if (!parserEnabled()) return;
+
         const raw = GM_getValue('gofrag_data');
         if (!raw) return;
+
+        const parserWarnings = [];
         let data;
+
         try {
             data = JSON.parse(raw);
-        } catch (e) {
-            console.error('[GoFrag Auto] Не удалось прочитать данные парсера:', e);
-            GM_setValue('gofrag_parser_notice', JSON.stringify(['Не удалось прочитать переданные данные. Проверь заполнение формы вручную.']));
-            return;
-        }
 
-        const parserWarnings = Array.isArray(data.parserWarnings) ? data.parserWarnings.slice() : [];
-        try {
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                throw new Error('данные парсера не являются объектом');
+            }
+
+            if (Array.isArray(data.parserWarnings)) parserWarnings.push(...data.parserWarnings);
+
             await waitFor('input[data-gfs-field="title"]');
+
+            const missing = await waitForFields([
+                'input[data-gfs-field="steam_url"]',
+                'input[data-gfs-field="version"]',
+                'select[data-gfs-field="category_id"]',
+                'input[data-gfs-field="source_url"]',
+                'textarea[data-gfs-field="repack_description"]'
+            ]);
+
+            if (missing.length) {
+                parserWarnings.push('Не найдены поля формы: ' + missing.length + '. Проверь заполнение вручную.');
+            }
 
             setFieldValue(document.querySelector('input[data-gfs-field="title"]'), data.title);
             setFieldValue(document.querySelector('input[data-gfs-field="steam_url"]'), data.steamUrl);
@@ -1091,7 +1246,7 @@
             setFieldValue(document.querySelector('input[data-gfs-field="source_url"]'), data.sourceUrl);
             setFieldValue(document.querySelector('textarea[data-gfs-field="repack_description"]'), data.description);
 
-            if (data.screenshots && data.screenshots.length) {
+            if (Array.isArray(data.screenshots) && data.screenshots.length) {
                 let uploadedScreenshots = 0;
                 for (let i = 0; i < data.screenshots.length && i < 6; i++) {
                     const uploaded = await setScreenshot(i + 1, data.screenshots[i]);
@@ -1104,10 +1259,10 @@
                 }
             }
 
-            if (data.downloadMethod === 'torrent' && data.torrentUrl) {
+            if (data.downloadMethod === 'torrent' && typeof data.torrentUrl === 'string' && data.torrentUrl) {
                 const torrentUploaded = await setTorrentFile(data.torrentUrl, data.title);
                 if (!torrentUploaded) parserWarnings.push('Торрент-файл не прикрепился автоматически. Добавь .torrent вручную.');
-            } else if (data.downloadMethod === 'archive' && data.archiveLinks && data.archiveLinks.length) {
+            } else if (data.downloadMethod === 'archive' && Array.isArray(data.archiveLinks) && data.archiveLinks.length) {
                 const archiveField = document.querySelector('textarea[data-gfs-archive-links]');
                 if (archiveField) {
                     setFieldValue(archiveField, data.archiveLinks.join('\n'));
@@ -1135,6 +1290,8 @@
     'use strict';
 
     if (location.hostname !== 'gofrag.ru') return;
+    if (window.__GFUIStarted) return;
+    window.__GFUIStarted = true;
 
     const I18N = {
         en: {
@@ -1151,7 +1308,7 @@
             font: 'Font', family: 'Family', font_default: 'Default (Nunito)', font_system: 'System UI', font_serif: 'Serif (Georgia)',
             cursor: 'Cursor changer', cursor_mode: 'Mode', cursor_default: 'Default', cursor_dot: 'Dot', cursor_cross: 'Crosshair', cursor_circle: 'Circle', cursor_arrow: 'Arrow', cursor_color: 'Color', cursor_smooth: 'Smoothness', cursor_size: 'Size', cursor_width: 'Width', cursor_alpha: 'Opacity', cursor_anim: 'Animation',
             reset_theme: 'Reset theme',
-            tools: 'Tools', random: 'Random gradient', io: 'Export / Import', io_ph: 'Settings JSON', export: 'Export', import: 'Import', reset_all: 'Reset all',
+            tools: 'Tools', random: 'Random gradient', reset_gradient: 'Reset gradient', io: 'Export / Import', io_ph: 'Settings JSON', export: 'Export', import: 'Import', reset_all: 'Reset all',
             comments: 'Comments', show_loadall: 'Show "Load all" button', enter_submit: 'Submit on Enter',
             more_emoji: 'More emoji in the picker', emoji_extra: 'More emoji', emo_face: 'Faces', emo_hand: 'Hands', emo_animal: 'Animals', emo_food: 'Food', emo_thing: 'Things', emo_symbol: 'Symbols',
             nav_parser: 'Auto-parser', parser: 'Game parser', parser_enabled: 'Show "Add to GoFrag" button on source sites', parser_hint: 'Open a source site and go to a game page: the button appears in the bottom right corner.', parser_sites: 'Sources', parser_byrut: 'Open ByRut', parser_igruha: 'Open Torrent-Igruha', parser_note: 'Torrent files from Torrent-Igruha must be attached manually: the site blocks script downloads.',
@@ -1166,6 +1323,9 @@
             cat_fed: 'The cat has been fed: +{INCOME} fish', cat_bal: 'Balance: {BAL} · streak: {STREAK}',
             dev_fed: 'The devourer has been fed: +{INCOME} fish', dev_unlock: ' · reward unlocked!', dev_bal: 'Balance: {BAL} · left today: {LEFT}',
             autofeed_fail: 'Auto feed failed', io_fail: 'Import failed: invalid JSON',
+            bg_too_large: 'Background image is too large. Limit is 2 MB.',
+            bg_read_fail: 'Failed to read the image file',
+            save_fail: 'Failed to save settings: storage is full or unavailable',
             confirm_reset: 'Reset all script settings?'
         },
         ru: {
@@ -1182,7 +1342,7 @@
             font: 'Шрифт', family: 'Гарнитура', font_default: 'Сайт (Nunito)', font_system: 'Системный', font_serif: 'Serif (Georgia)',
             cursor: 'Смена курсора', cursor_mode: 'Режим', cursor_default: 'Обычный', cursor_dot: 'Точка', cursor_cross: 'Перекрестие', cursor_circle: 'Кружок', cursor_arrow: 'Стрелка', cursor_color: 'Цвет', cursor_smooth: 'Плавность', cursor_size: 'Размер', cursor_width: 'Толщина', cursor_alpha: 'Прозрачность', cursor_anim: 'Анимация',
             reset_theme: 'Сбросить тему',
-            tools: 'Инструменты', random: 'Случайный градиент', io: 'Экспорт / Импорт', io_ph: 'JSON настроек', export: 'Экспорт', import: 'Импорт', reset_all: 'Сбросить всё',
+            tools: 'Инструменты', random: 'Случайный градиент', reset_gradient: 'Сбросить градиент', io: 'Экспорт / Импорт', io_ph: 'JSON настроек', export: 'Экспорт', import: 'Импорт', reset_all: 'Сбросить всё',
             comments: 'Комментарии', show_loadall: 'Кнопка «Загрузить все»', enter_submit: 'Отправка по Enter',
             more_emoji: 'Больше эмодзи в панели', emoji_extra: 'Ещё эмодзи', emo_face: 'Лица', emo_hand: 'Руки', emo_animal: 'Животные', emo_food: 'Еда', emo_thing: 'Вещи', emo_symbol: 'Символы',
             nav_parser: 'Автопарсинг', parser: 'Парсер игр', parser_enabled: 'Кнопка «Добавить на GoFrag» на сайтах-источниках', parser_hint: 'Открой сайт-источник и зайди на страницу игры: справа внизу появится кнопка «Добавить на GoFrag».', parser_sites: 'Источники', parser_byrut: 'Открыть ByRut', parser_igruha: 'Открыть Торрент-Игруху', parser_note: 'С Торрент-Игрухи торрент-файл нужно прикреплять вручную: сайт запрещает скачивание скриптом.',
@@ -1197,11 +1357,19 @@
             cat_fed: 'Кот покормлен: +{INCOME} рыб', cat_bal: 'Баланс: {BAL} · стрик: {STREAK}',
             dev_fed: 'Поглотитель покормлен: +{INCOME} рыб', dev_unlock: ' · награда открыта!', dev_bal: 'Баланс: {BAL} · осталось сегодня: {LEFT}',
             autofeed_fail: 'Автокорм не удался', io_fail: 'Импорт не удался: некорректный JSON',
+            bg_too_large: 'Фоновая картинка слишком большая. Лимит 2 МБ.',
+            bg_read_fail: 'Не удалось прочитать файл картинки',
+            save_fail: 'Не удалось сохранить настройки: хранилище заполнено или недоступно',
             confirm_reset: 'Сбросить все настройки скрипта?'
         }
     };
     function t(k) { return (I18N[settings.general.lang] && I18N[settings.general.lang][k]) || I18N.en[k] || k; }
     function tf(k, vars) { let s = t(k); for (const v in vars) s = s.split('{' + v + '}').join(vars[v]); return s; }
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+    }
 
     const EGG_USERS = [
         { slug: 'pianino2', label: 'Фембойчик :3', nameMatch: 'pianino', bg: '#f472b6' },
@@ -1320,17 +1488,125 @@
         }
     };
 
-    function deepMerge(base, over) {
-        const out = Object.assign({}, base);
-        for (const k in over) {
-            if (over[k] && typeof over[k] === 'object' && !Array.isArray(over[k]) && base[k]) out[k] = deepMerge(base[k], over[k]);
-            else out[k] = over[k];
+    function cloneValue(value) {
+        if (Array.isArray(value)) return value.map(cloneValue);
+        if (value && typeof value === 'object') {
+            const out = {};
+            for (const key in value) {
+                if (Object.prototype.hasOwnProperty.call(value, key)) out[key] = cloneValue(value[key]);
+            }
+            return out;
         }
+        return value;
+    }
+
+    function deepMerge(base, over) {
+        const out = cloneValue(base);
+
+        if (!over || typeof over !== 'object' || Array.isArray(over)) return out;
+
+        for (const key in over) {
+            if (!Object.prototype.hasOwnProperty.call(over, key)) continue;
+            if (!Object.prototype.hasOwnProperty.call(base, key)) continue;
+
+            const baseValue = base[key];
+            const overValue = over[key];
+
+            if (baseValue && typeof baseValue === 'object' && !Array.isArray(baseValue)) {
+                out[key] = overValue && typeof overValue === 'object' && !Array.isArray(overValue)
+                    ? deepMerge(baseValue, overValue)
+                    : cloneValue(baseValue);
+            } else if (typeof overValue === typeof baseValue) {
+                out[key] = cloneValue(overValue);
+            } else {
+                out[key] = cloneValue(baseValue);
+            }
+        }
+
         return out;
     }
 
-    let settings = deepMerge(DEFAULTS, GM_getValue('gf_theme_v4', {}));
-    function save() { GM_setValue('gf_theme_v4', settings); }
+    function clampNumber(value, min, max, fallback) {
+        const number = Number(value);
+        if (!Number.isFinite(number)) return fallback;
+        return Math.min(max, Math.max(min, number));
+    }
+
+    function safeColor(value, fallback) {
+        return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+    }
+
+    function oneOf(value, allowed, fallback) {
+        return allowed.includes(value) ? value : fallback;
+    }
+
+    function sanitizeSettings(value) {
+        value.general.lang = oneOf(value.general.lang, ['en', 'ru'], 'en');
+
+        value.window.opacity = clampNumber(value.window.opacity, 40, 100, DEFAULTS.window.opacity);
+        value.window.animDuration = clampNumber(value.window.animDuration, 60, 500, DEFAULTS.window.animDuration);
+        value.window.anim = oneOf(
+            value.window.anim,
+            ['none', 'fade', 'slideL', 'slideR', 'slideU', 'slideD', 'zoom', 'zoomUp', 'pop'],
+            DEFAULTS.window.anim
+        );
+        value.window.watermarkCorner = oneOf(value.window.watermarkCorner, ['tl', 'tr', 'bl', 'br'], DEFAULTS.window.watermarkCorner);
+
+        if (typeof value.window.hotkey !== 'string' || !/^[A-Za-z0-9]+$/.test(value.window.hotkey)) {
+            value.window.hotkey = DEFAULTS.window.hotkey;
+        }
+
+        value.theme.tintColor1 = safeColor(value.theme.tintColor1, DEFAULTS.theme.tintColor1);
+        value.theme.tintColor2 = safeColor(value.theme.tintColor2, DEFAULTS.theme.tintColor2);
+        value.theme.tintAmount = clampNumber(value.theme.tintAmount, 0, 100, DEFAULTS.theme.tintAmount);
+        value.theme.bgBlur = clampNumber(value.theme.bgBlur, 0, 40, DEFAULTS.theme.bgBlur);
+        value.theme.bgDim = clampNumber(value.theme.bgDim, 0, 90, DEFAULTS.theme.bgDim);
+
+        if (typeof value.theme.bgImage !== 'string') {
+            value.theme.bgImage = DEFAULTS.theme.bgImage;
+        }
+
+        value.theme.font.family = oneOf(
+            value.theme.font.family,
+            ['default', 'system', 'roboto', 'montserrat', 'mono', 'serif', 'comic'],
+            DEFAULTS.theme.font.family
+        );
+
+        value.theme.cursor.mode = oneOf(
+            value.theme.cursor.mode,
+            ['default', 'dot', 'cross', 'circle', 'arrow'],
+            DEFAULTS.theme.cursor.mode
+        );
+        value.theme.cursor.color = safeColor(value.theme.cursor.color, DEFAULTS.theme.cursor.color);
+        value.theme.cursor.smooth = clampNumber(value.theme.cursor.smooth, 0, 150, DEFAULTS.theme.cursor.smooth);
+        value.theme.cursor.size = clampNumber(value.theme.cursor.size, 6, 24, DEFAULTS.theme.cursor.size);
+        value.theme.cursor.width = clampNumber(value.theme.cursor.width, 1, 6, DEFAULTS.theme.cursor.width);
+        value.theme.cursor.alpha = clampNumber(value.theme.cursor.alpha, 10, 100, DEFAULTS.theme.cursor.alpha);
+
+        value.cat.breed = oneOf(
+            value.cat.breed,
+            ['auto', 'classic', 'ginger', 'siamese', 'mainecoon', 'bengal', 'neva', 'black'],
+            'auto'
+        );
+        value.cat.stage = oneOf(value.cat.stage, ['auto', '0', '1', '2', '3', '4', '5'], 'auto');
+        value.cat.variant = oneOf(value.cat.variant, ['auto', 'a', 'b', 'c'], 'auto');
+
+        return value;
+    }
+
+    const MAX_BG_BYTES = 2 * 1024 * 1024;
+
+    let settings = sanitizeSettings(deepMerge(DEFAULTS, GM_getValue('gf_theme_v4', {})));
+    function save() {
+        try {
+            GM_setValue('gf_theme_v4', settings);
+            return true;
+        } catch (e) {
+            console.error('[gf.util] Не удалось сохранить настройки:', e);
+            showToast({ title: 'gf.util', line1: t('save_fail'), life: 5000 });
+            return false;
+        }
+    }
 
     function ensureStyleTag(id) {
         let tag = document.getElementById(id);
@@ -1365,7 +1641,7 @@
         const layer = ensureBgLayer();
         layer.style.display = hasImg ? 'block' : 'none';
         if (hasImg) {
-            layer.style.backgroundImage = `url("${settings.theme.bgImage}")`;
+            layer.style.backgroundImage = 'url(' + JSON.stringify(settings.theme.bgImage) + ')';
             layer.style.filter = `blur(${settings.theme.bgBlur}px)`;
         }
         bgDimEl.style.background = `rgba(0,0,0,${settings.theme.bgDim / 100})`;
@@ -1477,9 +1753,9 @@
 
     function buildCursorVisual(mode) {
         const c = settings.theme.cursor;
-        const s = c.size;
-        const w = c.width;
-        const col = c.color;
+        const s = clampNumber(c.size, 6, 24, DEFAULTS.theme.cursor.size);
+        const w = clampNumber(c.width, 1, 6, DEFAULTS.theme.cursor.width);
+        const col = safeColor(c.color, DEFAULTS.theme.cursor.color);
         switch (mode) {
             case 'dot':
                 return `<div style="position:absolute;left:50%;top:50%;width:${s}px;height:${s}px;margin:${-s / 2}px 0 0 ${-s / 2}px;border-radius:50%;background:${col};box-shadow:0 0 6px rgba(0,0,0,.55)"></div>`;
@@ -1834,6 +2110,12 @@
 
     function buildMenu() {
         const menu = document.createElement('div'); menu.id = 'gf-menu';
+        const username = escapeHtml(getCurrentUsername());
+        const appVersion = (window.GFLoader && window.GFLoader.version) ||
+            (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '';
+        const versionText = appVersion ? ' v' + escapeHtml(appVersion) : '';
+        const bgValue = escapeHtml(settings.theme.bgImage.startsWith('data:') ? '' : settings.theme.bgImage);
+        const hotkeyText = escapeHtml(keyDisplayName(settings.window.hotkey));
         menu.innerHTML = `
             <div id="gf-title">
                 <button class="gf-titlebtn" id="gf-collapse" title="Collapse">&#8722;</button>
@@ -1852,8 +2134,8 @@
                 <div class="gf-pane sel" data-pane="home">
                     <div class="gf-home-toprow">
                         <div>
-                            <div class="gf-home-hello">${t('welcome')} <b>${getCurrentUsername()}</b></div>
-                            <div class="gf-home-ver">gf.util v${(typeof GM_info !== 'undefined' && GM_info.script.version) || '0.4.0'}</div>
+                            <div class="gf-home-hello">${t('welcome')} <b>${username}</b></div>
+                            <div class="gf-home-ver">gf.util${versionText}</div>
                         </div>
                         <div class="gf-lang-switch">
                             <button type="button" class="gf-lang-btn gf-flag-ru${settings.general.lang === 'ru' ? ' active' : ''}" data-lang="ru" title="Русский"></button>
@@ -1877,12 +2159,12 @@
                         ${checkRow('gf-wm-time', t('wm_time'), settings.window.watermarkTime)}
                         ${checkRow('gf-wm-fps', t('wm_fps'), settings.window.watermarkFps)}
                     `)}
-                    ${tree('hotkey', t('hotkey'), `<div class="gf-row"><button class="gf-btn" id="gf-hotkey-btn" style="flex:1">${keyDisplayName(settings.window.hotkey)}</button><span class="gf-lab">${t('key')}</span></div>`)}
+                    ${tree('hotkey', t('hotkey'), `<div class="gf-row"><button class="gf-btn" id="gf-hotkey-btn" style="flex:1">${hotkeyText}</button><span class="gf-lab">${t('key')}</span></div>`)}
                     ${tree('anim', t('anim'), `<div class="gf-row"><div class="gf-selectwrap"><select class="gf-select" id="gf-anim"><option value="none">${t('anim_none')}</option><option value="fade">${t('anim_fade')}</option><option value="slideL">${t('anim_slideL')}</option><option value="slideR">${t('anim_slideR')}</option><option value="slideU">${t('anim_slideU')}</option><option value="slideD">${t('anim_slideD')}</option><option value="zoom">${t('anim_zoom')}</option><option value="zoomUp">${t('anim_zoomUp')}</option><option value="pop">${t('anim_pop')}</option></select></div><span class="gf-lab">${t('anim_type')}</span></div>${sliderRow('gf-animdur', t('duration'), 60, 500, settings.window.animDuration, 'ms')}<div class="gf-row"><button class="gf-btn" id="gf-animpreview">${t('preview')}</button></div>`)}
                 </div>
                 <div class="gf-pane" data-pane="theme">
-                    ${tree('tint', t('tint'), `<div class="gf-row"><div class="gf-swatches"><div class="gf-swatch" id="gf-sw1"><input type="color" id="gf-c1" value="${settings.theme.tintColor1}"></div><div class="gf-swatch" id="gf-sw2"><input type="color" id="gf-c2" value="${settings.theme.tintColor2}"></div></div><span class="gf-lab">${t('tint_lab')}</span></div>${sliderRow('gf-amt', t('amount'), 0, 100, settings.theme.tintAmount, '%')}`)}
-                    ${tree('bg', t('bg'), `<div class="gf-row"><input type="text" class="gf-input" id="gf-bgurl" style="flex:1" placeholder="${t('bg_url_ph')}" value="${settings.theme.bgImage.startsWith('data:') ? '' : settings.theme.bgImage}"><button class="gf-btn" id="gf-browse">${t('browse')}</button><input type="file" id="gf-bgfile" accept="image/*" style="display:none"></div>${sliderRow('gf-blur', t('blur'), 0, 40, settings.theme.bgBlur, 'px')}${sliderRow('gf-dim', t('dim'), 0, 90, settings.theme.bgDim, '%')}<div class="gf-row" style="margin-top:2px"><button class="gf-btn" id="gf-bgclear">${t('clear')}</button></div>`)}
+                    ${tree('tint', t('tint'), `<div class="gf-row"><div class="gf-swatches"><div class="gf-swatch" id="gf-sw1"><input type="color" id="gf-c1" value="${escapeHtml(settings.theme.tintColor1)}"></div><div class="gf-swatch" id="gf-sw2"><input type="color" id="gf-c2" value="${escapeHtml(settings.theme.tintColor2)}"></div></div><span class="gf-lab">${t('tint_lab')}</span></div>${sliderRow('gf-amt', t('amount'), 0, 100, settings.theme.tintAmount, '%')}`)}
+                    ${tree('bg', t('bg'), `<div class="gf-row"><input type="text" class="gf-input" id="gf-bgurl" style="flex:1" placeholder="${t('bg_url_ph')}" value="${bgValue}"><button class="gf-btn" id="gf-browse">${t('browse')}</button><input type="file" id="gf-bgfile" accept="image/*" style="display:none"></div>${sliderRow('gf-blur', t('blur'), 0, 40, settings.theme.bgBlur, 'px')}${sliderRow('gf-dim', t('dim'), 0, 90, settings.theme.bgDim, '%')}<div class="gf-row" style="margin-top:2px"><button class="gf-btn" id="gf-bgclear">${t('clear')}</button></div>`)}
                     ${tree('font', t('font'), `<div class="gf-row"><div class="gf-selectwrap"><select class="gf-select" id="gf-font"><option value="default">${t('font_default')}</option><option value="system">${t('font_system')}</option><option value="roboto">Roboto</option><option value="montserrat">Montserrat</option><option value="mono">JetBrains Mono</option><option value="serif">${t('font_serif')}</option><option value="comic">Comic Neue</option></select></div><span class="gf-lab">${t('family')}</span></div>`)}
                     ${tree('cursor', t('cursor'), `
                         <div class="gf-row"><div class="gf-selectwrap"><select class="gf-select" id="gf-curmode">
@@ -1892,7 +2174,7 @@
                             <option value="circle">${t('cursor_circle')}</option>
                             <option value="arrow">${t('cursor_arrow')}</option>
                         </select></div><span class="gf-lab">${t('cursor_mode')}</span></div>
-                        <div class="gf-row"><div class="gf-swatches"><div class="gf-swatch" id="gf-swcur"><input type="color" id="gf-cursor-color" value="${settings.theme.cursor.color}"></div></div><span class="gf-lab">${t('cursor_color')}</span></div>
+                        <div class="gf-row"><div class="gf-swatches"><div class="gf-swatch" id="gf-swcur"><input type="color" id="gf-cursor-color" value="${escapeHtml(settings.theme.cursor.color)}"></div></div><span class="gf-lab">${t('cursor_color')}</span></div>
                         ${sliderRow('gf-cursor-smooth', t('cursor_smooth'), 0, 150, settings.theme.cursor.smooth, 'ms')}
                         ${sliderRow('gf-cursor-size', t('cursor_size'), 6, 24, settings.theme.cursor.size, 'px')}
                         ${sliderRow('gf-cursor-width', t('cursor_width'), 1, 6, settings.theme.cursor.width, 'px')}
@@ -1946,7 +2228,7 @@
                     `)}
                 </div>
                 <div class="gf-pane" data-pane="extras">
-                    ${tree('tools', t('tools'), `<div class="gf-row"><button class="gf-btn" id="gf-random">${t('random')}</button></div>`)}
+                    ${tree('tools', t('tools'), `<div class="gf-row"><button class="gf-btn" id="gf-random">${t('random')}</button><button class="gf-btn" id="gf-tint-reset">${t('reset_gradient')}</button></div>`)}
                     ${tree('io', t('io'), `<textarea class="gf-editor" id="gf-io" spellcheck="false" placeholder="${t('io_ph')}"></textarea><div class="gf-row" style="margin-top:6px"><button class="gf-btn" id="gf-export">${t('export')}</button><button class="gf-btn" id="gf-import">${t('import')}</button></div>`)}
                     <div class="gf-row" style="margin-top:8px"><button class="gf-btn" id="gf-reset-all">${t('reset_all')}</button></div>
                 </div>
@@ -1960,12 +2242,21 @@
         const el = document.createElement('div');
         el.className = 'gf-toast';
         el.innerHTML = `
-            <div class="gf-toast-title"><span>${title}</span><span class="gf-toast-x">&#10005;</span></div>
+            <div class="gf-toast-title"><span class="gf-toast-titletext"></span><span class="gf-toast-x">&#10005;</span></div>
             <div class="gf-toast-body">
-                <div>${line1}</div>
-                ${line2 ? `<div class="gf-toast-line2">${line2}</div>` : ''}
+                <div class="gf-toast-line1"></div>
+                <div class="gf-toast-line2" style="display:none"></div>
             </div>
             <div class="gf-toast-bar"><div class="gf-toast-bar-fill"></div></div>`;
+        el.querySelector('.gf-toast-titletext').textContent = title;
+        el.querySelector('.gf-toast-line1').textContent = line1;
+
+        const line2El = el.querySelector('.gf-toast-line2');
+        if (line2) {
+            line2El.textContent = line2;
+            line2El.style.display = 'block';
+        }
+
         wrap.appendChild(el);
 
         const IN_DUR = 180, OUT_DUR = 220, SLIDE = 60;
@@ -2008,6 +2299,12 @@
 
     function showStartupToast() {
         if (!settings.window.showStartupToast) return;
+
+        try {
+            if (sessionStorage.getItem('gf_startup_toast_shown')) return;
+            sessionStorage.setItem('gf_startup_toast_shown', '1');
+        } catch (e) {}
+
         showToast({
             title: 'gf.util',
             line1: t('toast_loaded'),
@@ -2017,6 +2314,8 @@
     }
 
     function showParserNoticeWhenReady() {
+        if (location.pathname.indexOf('/component/com_gofrag_game_submit') !== 0) return;
+
         let attempts = 0;
         const timer = setInterval(() => {
             attempts++;
@@ -2091,19 +2390,36 @@ function wmFpsStop() {
     if (wmRaf) { cancelAnimationFrame(wmRaf); wmRaf = null; }
 }
 
+function stopWatermarkTimer() {
+    if (wmTimer) {
+        clearInterval(wmTimer);
+        wmTimer = null;
+    }
+}
+
 function syncWatermark() {
     if (settings.window.watermark && !wmEl) {
         wmEl = document.createElement('div');
         wmEl.id = 'gf-watermark';
         document.body.appendChild(wmEl);
-        wmTimer = setInterval(wmBuild, 250);
     } else if (!settings.window.watermark && wmEl) {
-        wmEl.remove(); wmEl = null;
-        clearInterval(wmTimer);
+        wmEl.remove();
+        wmEl = null;
     }
+
+    stopWatermarkTimer();
+
     if (wmEl && settings.window.watermarkFps) wmFpsStart();
     else wmFpsStop();
-    if (wmEl) { wmApplyCorner(); wmBuild(); }
+
+    if (wmEl) {
+        wmApplyCorner();
+        wmBuild();
+
+        if (settings.window.watermarkTime || settings.window.watermarkFps) {
+            wmTimer = setInterval(wmBuild, settings.window.watermarkTime ? 1000 : 500);
+        }
+    }
 }
 
     function getCsrfToken() {
@@ -2124,12 +2440,19 @@ function syncWatermark() {
             if (!token) { resolve({ ok: false, msg: t('csrf_err') }); return; }
             const fd = new FormData();
             fd.append(token, '1');
+
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = setTimeout(function () {
+                if (controller) controller.abort();
+            }, 15000);
+
             fetch(`/index.php?option=com_gofrag_community&task=${task}&format=json`, {
                 method: 'POST', body: fd, credentials: 'same-origin',
-                headers: { 'X-Requested-With': 'XMLHttpRequest' }
+                headers: { 'X-Requested-With': 'XMLHttpRequest' },
+                signal: controller ? controller.signal : undefined
             }).then(r => r.json())
-              .then(j => resolve({ ok: !!j.success, data: j }))
-              .catch(e => resolve({ ok: false, msg: String(e) }));
+              .then(j => { clearTimeout(timer); resolve({ ok: !!j.success, data: j }); })
+              .catch(e => { clearTimeout(timer); resolve({ ok: false, msg: String(e) }); });
         });
     }
 
@@ -2249,6 +2572,7 @@ function syncWatermark() {
     }
 
     let loadAllObserver = null;
+    let loadAllTimer = 0;
 
     async function runLoadAllComments(btn) {
         if (btn.dataset.running === '1') return;
@@ -2389,10 +2713,14 @@ function syncWatermark() {
         else removeLoadAllBtn();
         if (!loadAllObserver) {
             loadAllObserver = new MutationObserver(() => {
-                injectLoadAllBtn();
-                applyEggBadges();
-                injectSidebarButton();
-                injectMoreEmoji();
+                if (loadAllTimer) return;
+                loadAllTimer = setTimeout(() => {
+                    loadAllTimer = 0;
+                    injectLoadAllBtn();
+                    applyEggBadges();
+                    injectSidebarButton();
+                    injectMoreEmoji();
+                }, 120);
             });
             loadAllObserver.observe(document.body, { childList: true, subtree: true });
         }
@@ -2525,6 +2853,7 @@ function syncWatermark() {
         function selectPane(name) {
             qsa('.gf-nav-item').forEach(n => n.classList.toggle('sel', n.dataset.pane === name));
             qsa('.gf-pane').forEach(p => p.classList.toggle('sel', p.dataset.pane === name));
+            try { sessionStorage.setItem('gf_last_pane', name); } catch (e) {}
         }
         qsa('.gf-nav-item').forEach(n => n.addEventListener('click', () => selectPane(n.dataset.pane)));
         qsa('.gf-tree-head').forEach(h => h.addEventListener('click', () => h.parentElement.classList.toggle('open')));
@@ -2576,8 +2905,26 @@ function syncWatermark() {
         qs('#gf-browse').addEventListener('click', () => qs('#gf-bgfile').click());
         qs('#gf-bgfile').addEventListener('change', (e) => {
             const file = e.target.files[0]; if (!file) return;
+            if (file.size > MAX_BG_BYTES) {
+                showToast({ title: 'gf.util', line1: t('bg_too_large'), life: 5000 });
+                e.target.value = '';
+                return;
+            }
             const reader = new FileReader();
-            reader.onload = () => { settings.theme.bgImage = reader.result; bgurl.value = ''; applyBg(); save(); };
+            reader.onload = () => {
+                const prev = settings.theme.bgImage;
+                settings.theme.bgImage = reader.result;
+                bgurl.value = '';
+                if (!save()) {
+                    settings.theme.bgImage = prev;
+                    return;
+                }
+                applyBg();
+            };
+            reader.onerror = () => {
+                showToast({ title: 'gf.util', line1: t('bg_read_fail'), life: 5000 });
+                e.target.value = '';
+            };
             reader.readAsDataURL(file);
         });
         qs('#gf-bgclear').addEventListener('click', () => { settings.theme.bgImage = ''; bgurl.value = ''; applyBg(); save(); });
@@ -2598,7 +2945,7 @@ function syncWatermark() {
         qs('#gf-cursor-anim').addEventListener('change', e => { settings.theme.cursor.anim = e.target.checked; save(); });
 
         qs('#gf-reset-theme').addEventListener('click', () => {
-            settings.theme = JSON.parse(JSON.stringify(DEFAULTS.theme));
+            settings.theme = cloneValue(DEFAULTS.theme);
             save(); location.reload();
         });
 
@@ -2698,6 +3045,19 @@ function syncWatermark() {
             const amt = qs('#gf-amt'); amt.value = settings.theme.tintAmount; amt.dispatchEvent(new Event('input'));
             applyTint(); save();
         });
+        qs('#gf-tint-reset').addEventListener('click', () => {
+            settings.theme.tintColor1 = DEFAULTS.theme.tintColor1;
+            settings.theme.tintColor2 = DEFAULTS.theme.tintColor2;
+            settings.theme.tintAmount = DEFAULTS.theme.tintAmount;
+            c1.value = settings.theme.tintColor1;
+            c2.value = settings.theme.tintColor2;
+            syncSwatches();
+            const amt = qs('#gf-amt');
+            amt.value = settings.theme.tintAmount;
+            amt.dispatchEvent(new Event('input'));
+            applyTint();
+            save();
+        });
         const ioArea = qs('#gf-io');
         qs('#gf-export').addEventListener('click', () => {
             ioArea.value = JSON.stringify(settings, null, 2);
@@ -2705,18 +3065,26 @@ function syncWatermark() {
             navigator.clipboard && navigator.clipboard.writeText(ioArea.value).catch(() => {});
         });
         qs('#gf-import').addEventListener('click', () => {
-            try { settings = deepMerge(DEFAULTS, JSON.parse(ioArea.value)); save(); location.reload(); }
-            catch (e) { showToast({ title: 'gf.util', line1: t('io_fail'), life: 3200 }); }
+            try {
+                const parsed = JSON.parse(ioArea.value);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid settings');
+                settings = sanitizeSettings(deepMerge(DEFAULTS, parsed));
+                save();
+                location.reload();
+            } catch (e) {
+                showToast({ title: 'gf.util', line1: t('io_fail'), life: 3200 });
+            }
         });
         qs('#gf-reset-all').addEventListener('click', () => {
             if (!confirm(t('confirm_reset'))) return;
-            settings = JSON.parse(JSON.stringify(DEFAULTS));
+            settings = sanitizeSettings(cloneValue(DEFAULTS));
             save(); location.reload();
         });
 
         qsa('.gf-lang-btn').forEach(b => b.addEventListener('click', () => {
             if (settings.general.lang === b.dataset.lang) return;
             settings.general.lang = b.dataset.lang;
+            try { sessionStorage.setItem('gf_reopen_menu', '1'); } catch (e) {}
             save();
             location.reload();
         }));
@@ -2726,6 +3094,19 @@ function syncWatermark() {
 
         showStartupToast();
         showParserNoticeWhenReady();
+
+        let reopenMenu = false;
+        let lastPane = '';
+        try {
+            reopenMenu = sessionStorage.getItem('gf_reopen_menu') === '1';
+            sessionStorage.removeItem('gf_reopen_menu');
+            lastPane = sessionStorage.getItem('gf_last_pane') || '';
+        } catch (e) {}
+
+        if (reopenMenu) {
+            if (lastPane) selectPane(lastPane);
+            showMenu();
+        }
     }
 
     function makeDraggable(panel, handle) {
@@ -2785,7 +3166,3 @@ function syncWatermark() {
     if (document.readyState === 'complete' || document.readyState === 'interactive') setTimeout(initMenu, 50);
     else window.addEventListener('load', () => setTimeout(initMenu, 50));
 })();
-
-
-
-
